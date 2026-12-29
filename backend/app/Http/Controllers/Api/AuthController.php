@@ -7,9 +7,9 @@ use App\Http\Requests\Auth\LoginRequest;
 use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Resources\UserResource;
 use App\Models\User;
+use Illuminate\Auth\Events\Registered;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Hash;
 
 class AuthController extends Controller
@@ -30,10 +30,14 @@ class AuthController extends Controller
         $user->status = User::STATUS_ACTIVE;
         $user->save();
 
-        return response()->json([
-            'message' => 'Registration successful.',
-            'user' => (new UserResource($user))->resolve(),
-        ], 201);
+        // Triggers the verification email (the User model implements MustVerifyEmail).
+        event(new Registered($user));
+
+        return $this->success(
+            'Registration successful. Please check your email to verify your account.',
+            ['user' => (new UserResource($user))->resolve()],
+            201,
+        );
     }
 
     /**
@@ -44,21 +48,22 @@ class AuthController extends Controller
         $user = User::where('email', $request->validated('email'))->first();
 
         if (! $user || ! Hash::check($request->validated('password'), $user->password)) {
-            return response()->json(['message' => 'Invalid email or password.'], 401);
+            return $this->error('Invalid email or password.', 401);
         }
 
         if (! $user->isActive()) {
-            return response()->json([
-                'message' => 'Your account has been suspended. Please contact support.',
-            ], 403);
+            return $this->error('Your account has been suspended. Please contact support.', 403);
         }
 
-        $token = $user->createToken($request->validated('device_name') ?? 'web')->plainTextToken;
+        $minutes = config('sanctum.expiration');
+        $expiresAt = $minutes ? now()->addMinutes((int) $minutes) : null;
 
-        return response()->json([
-            'message' => 'Login successful.',
-            'token' => $token,
+        $token = $user->createToken($request->validated('device_name') ?? 'web', ['*'], $expiresAt);
+
+        return $this->success('Login successful.', [
+            'token' => $token->plainTextToken,
             'token_type' => 'Bearer',
+            'expires_at' => $expiresAt?->toIso8601String(),
             'user' => (new UserResource($user))->resolve(),
         ]);
     }
@@ -66,11 +71,11 @@ class AuthController extends Controller
     /**
      * Revoke the token used for this request.
      */
-    public function logout(Request $request): Response
+    public function logout(Request $request): JsonResponse
     {
         $request->user()->currentAccessToken()->delete();
 
-        return response()->noContent();
+        return $this->success('Logged out successfully.');
     }
 
     /**
@@ -78,7 +83,7 @@ class AuthController extends Controller
      */
     public function me(Request $request): JsonResponse
     {
-        return response()->json([
+        return $this->success('Authenticated user retrieved.', [
             'user' => (new UserResource($request->user()))->resolve(),
         ]);
     }
